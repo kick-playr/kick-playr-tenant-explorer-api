@@ -1,11 +1,8 @@
-import { constants } from 'node:fs';
-import { open } from 'node:fs/promises';
-import { basename, isAbsolute } from 'node:path';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { environmentSchema, identifier } from './contracts.js';
+import type { TenantKeySource } from './secrets.js';
 
-const pathSchema = z.string().min(1).max(4096).refine(isAbsolute);
 const variableSchema = z
   .string()
   .max(128)
@@ -20,39 +17,31 @@ const identityFields = {
   version: z.string().min(1).max(64),
   profile: z.string().min(1).max(64),
 };
-const bindingSchema = z.union([
-  z.strictObject({
-    ...identityFields,
-    files: z.strictObject({
-      wrapping: pathSchema,
-      index: pathSchema,
-      control: pathSchema,
-    }),
+const bindingSchema = z.strictObject({
+  ...identityFields,
+  variables: z.strictObject({
+    wrapping: variableSchema,
+    index: variableSchema,
+    control: variableSchema,
   }),
-  z.strictObject({
-    ...identityFields,
-    variables: z.strictObject({
-      wrapping: variableSchema,
-      index: variableSchema,
-      control: variableSchema,
-    }),
-  }),
-]);
+});
 const configSchema = z.strictObject({
   version: z.literal(1),
   bindings: z.array(bindingSchema).max(256),
 });
-type KeyBinding = z.infer<typeof bindingSchema>;
+export type KeyBinding = z.infer<typeof bindingSchema>;
 type KeyTenant = {
   id: string;
   environment: string;
+  configRevision?: number;
   secretReferences: { key: string };
 };
 type FileStatus =
   'available' | 'missing' | 'insecure' | 'invalid' | 'unreadable';
 interface KeyFileInfo {
   kind: 'wrapping' | 'index' | 'control';
-  source?: 'file' | 'environment';
+  source?: 'file' | 'environment' | 'vault';
+  version?: string;
   filename?: string;
   path?: string;
   variable?: string;
@@ -65,29 +54,19 @@ export interface KeyFilesView {
   status: 'connected' | 'unavailable' | 'unbound';
   profile?: string;
   version?: string;
+  strategy?: 'ENV_VARIABLES' | 'LOCAL_KEYVAULT';
+  requiresRestart?: boolean;
   files: KeyFileInfo[];
 }
-function privateMode(stat: {
-  mode: number;
-  uid: number;
-  nlink: number;
-  isFile(): boolean;
-}) {
-  return (
-    stat.isFile() &&
-    stat.nlink === 1 &&
-    (process.platform === 'win32' ||
-      ((stat.mode & 0o077) === 0 && stat.uid === process.getuid?.()))
-  );
-}
-
-/** Explicit server-owned paths only. HTTP inputs can select a tenant, never a file. */
+/** Database-owned environment key references. Never reads configuration or key files. */
 export class KeyFileRegistry {
   private readonly bindings: KeyBinding[];
   constructor(
     bindings: unknown = [],
     private readonly controlDatabase = '',
     private readonly environment: NodeJS.ProcessEnv = process.env,
+    private readonly loadBindings?: () => Promise<KeyBinding[]>,
+    private readonly secretSource?: TenantKeySource,
   ) {
     const parsed = configSchema.safeParse({ version: 1, bindings });
     if (!parsed.success) throw new Error('Invalid explorer key-file bindings');
@@ -103,42 +82,20 @@ export class KeyFileRegistry {
     if (new Set(identities).size !== identities.length)
       throw new Error('Duplicate explorer key-file binding');
   }
-  static async load(
-    path: string | undefined,
-    database: string,
-    env: NodeJS.ProcessEnv = process.env,
-  ): Promise<KeyFileRegistry> {
-    if (env.EXPLORER_KEY_BINDINGS_JSON) {
-      try {
-        const text = env.EXPLORER_KEY_BINDINGS_JSON;
-        if (Buffer.byteLength(text) > 131072) throw new Error();
-        const config = configSchema.parse(JSON.parse(text));
-        return new KeyFileRegistry(config.bindings, database, env);
-      } catch {
-        throw new Error(
-          'Explorer key environment bindings are unavailable or invalid',
-        );
-      }
-    }
-    if (!path) return new KeyFileRegistry([], database, env);
-    let file;
-    try {
-      if (!isAbsolute(path)) throw new Error();
-      file = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-      const stat = await file.stat();
-      if (!privateMode(stat) || stat.size > 131072) throw new Error();
-      const parsed = configSchema.safeParse(
-        JSON.parse(await file.readFile('utf8')),
-      );
-      if (!parsed.success) throw new Error();
-      return new KeyFileRegistry(parsed.data.bindings, database, env);
-    } catch {
-      throw new Error('Explorer key-file bindings are unavailable or invalid');
-    } finally {
-      await file?.close();
-    }
+  static async load(): Promise<never> {
+    throw new Error(
+      'Explorer bindings must be loaded from encrypted database configuration',
+    );
   }
   async describe(tenant: KeyTenant): Promise<KeyFilesView> {
+    if (this.loadBindings)
+      return new KeyFileRegistry(
+        await this.loadBindings(),
+        this.controlDatabase,
+        this.environment,
+        undefined,
+        this.secretSource,
+      ).describe(tenant);
     const reference = tenant.secretReferences.key;
     const binding = this.bindings.find(
       (b) =>
@@ -147,12 +104,63 @@ export class KeyFileRegistry {
         b.tenantId === tenant.id &&
         b.keyReference === reference,
     );
-    if (!binding) return { reference, status: 'unbound', files: [] };
+    if (!binding)
+      return {
+        reference,
+        status: 'unbound',
+        files: [],
+        ...(this.secretSource?.strategy === 'LOCAL_KEYVAULT'
+          ? { strategy: 'LOCAL_KEYVAULT' as const, requiresRestart: true }
+          : {}),
+      };
+    if (this.secretSource?.strategy === 'LOCAL_KEYVAULT') {
+      try {
+        const values = this.secretSource.tenantEnvironment(
+          binding,
+          tenant.configRevision,
+        );
+        const metadata = this.secretSource.describe(
+          binding,
+          tenant.configRevision,
+        );
+        const files = (['wrapping', 'index', 'control'] as const).map(
+          (kind) => ({
+            ...this.inspectVariable(kind, binding.variables[kind], values),
+            source: 'vault' as const,
+            version: metadata.versions[kind],
+          }),
+        );
+        return {
+          reference,
+          profile: binding.profile,
+          version: metadata.version,
+          strategy: 'LOCAL_KEYVAULT',
+          status: files.every((file) => file.status === 'available')
+            ? 'connected'
+            : 'unavailable',
+          requiresRestart: false,
+          files,
+        };
+      } catch {
+        return {
+          reference,
+          profile: binding.profile,
+          version: binding.version,
+          strategy: 'LOCAL_KEYVAULT',
+          status: 'unavailable',
+          requiresRestart: true,
+          files: (['wrapping', 'index', 'control'] as const).map((kind) => ({
+            kind,
+            source: 'vault',
+            variable: binding.variables[kind],
+            status: 'unreadable',
+          })),
+        };
+      }
+    }
     const files = await Promise.all(
       (['wrapping', 'index', 'control'] as const).map((kind) =>
-        'variables' in binding
-          ? this.inspectVariable(kind, binding.variables[kind])
-          : this.inspect(kind, binding.files[kind]),
+        this.inspectVariable(kind, binding.variables[kind]),
       ),
     );
     return {
@@ -168,9 +176,11 @@ export class KeyFileRegistry {
   private inspectVariable(
     kind: KeyFileInfo['kind'],
     variable: string,
+    environment: Readonly<Record<string, string | undefined>> = this
+      .environment,
   ): KeyFileInfo {
     const info = { kind, source: 'environment' as const, variable };
-    const value = this.environment[variable];
+    const value = environment[variable];
     if (value === undefined || value === '')
       return { ...info, status: 'missing' };
     let bytes: Buffer | undefined;
@@ -189,47 +199,73 @@ export class KeyFileRegistry {
       bytes?.fill(0);
     }
   }
-  private async inspect(
-    kind: KeyFileInfo['kind'],
-    path: string,
-  ): Promise<KeyFileInfo> {
-    const info = {
-      kind,
-      source: 'file' as const,
-      path,
-      filename: basename(path),
+}
+
+/** Derive display/verification metadata from the authenticated encrypted runtime
+ * configuration. Environment-variable discovery never creates tenant bindings. */
+export function runtimeKeyBindings(
+  payload: unknown,
+  database: string,
+  explicit: unknown[],
+): KeyBinding[] {
+  const existing = configSchema.parse({
+    version: 1,
+    bindings: explicit,
+  }).bindings;
+  const manifest = payload as { profile?: unknown; tenants?: unknown };
+  // Compatibility for explorer-only envelopes that predate runtime metadata.
+  if (manifest.tenants === undefined) return existing;
+  if (
+    !['workflow-real', 'workflow-local'].includes(manifest.profile as string) ||
+    !Array.isArray(manifest.tenants) ||
+    manifest.tenants.length > 32
+  )
+    throw new Error('Invalid runtime key bindings');
+  const seen = new Set<string>();
+  for (const row of manifest.tenants) {
+    const tenantId = identifier.parse(row?.id);
+    if (seen.has(tenantId)) throw new Error('Duplicate runtime tenant binding');
+    seen.add(tenantId);
+    const variable = (ref: unknown, suffix: string) => {
+      if (
+        typeof ref !== 'string' ||
+        !ref.startsWith('env:') ||
+        !ref.endsWith(suffix)
+      )
+        throw new Error('Invalid runtime key reference');
+      return variableSchema.parse(ref.slice(4));
     };
-    let file;
-    const bytes = Buffer.alloc(33);
-    try {
-      file = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-      const stat = await file.stat();
-      if (!privateMode(stat)) return { ...info, status: 'insecure' };
-      if (stat.size !== 32) return { ...info, status: 'invalid' };
-      const read = await file.read(bytes, 0, 33, 0);
-      if (read.bytesRead !== 32) return { ...info, status: 'invalid' };
-      return {
-        ...info,
-        status: 'available',
-        bytes: 32,
-        fingerprint: createHash('sha256')
-          .update(bytes.subarray(0, 32))
-          .digest('hex'),
-      };
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      return {
-        ...info,
-        status:
-          code === 'ENOENT'
-            ? 'missing'
-            : code === 'ELOOP'
-              ? 'insecure'
-              : 'unreadable',
-      };
-    } finally {
-      bytes.fill(0);
-      await file?.close();
-    }
+    const binding = bindingSchema.parse({
+      tenantId,
+      environment: 'development',
+      controlDatabase: database,
+      keyReference: `workflow-local:${tenantId}:key`,
+      version: 'v1',
+      profile: manifest.profile,
+      variables: {
+        wrapping: variable(row.wrappingKeyRef, 'WRAPPING_KEY_V1'),
+        index: variable(row.indexKeyRef, 'INDEX_KEY'),
+        control: variable(row.controlKeyRef, 'CONTROL_KEY'),
+      },
+    });
+    const prior = existing.find(
+      (b) =>
+        b.tenantId === tenantId &&
+        b.environment === 'development' &&
+        b.controlDatabase === database &&
+        b.keyReference === binding.keyReference,
+    );
+    if (prior) {
+      if (
+        (['wrapping', 'index', 'control'] as const).some(
+          (kind) => prior.variables[kind] !== binding.variables[kind],
+        )
+      )
+        throw new Error('Conflicting runtime key bindings');
+      // Runtime metadata pins variable names; the validated encrypted Explorer
+      // binding owns the logical wrapping label after a durable rotation.
+      existing.splice(existing.indexOf(prior), 1, { ...binding, version: prior.version });
+    } else existing.push(binding);
   }
+  return existing;
 }

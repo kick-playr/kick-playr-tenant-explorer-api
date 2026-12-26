@@ -44,6 +44,9 @@ export const revisionSchema = z.strictObject({
     .positive()
     .max(Number.MAX_SAFE_INTEGER - 1),
 });
+export const grantRevisionSchema = revisionSchema.extend({
+  expectedAuthorityRevision: revisionSchema.shape.expectedRevision.optional(),
+});
 const realm = z
   .string()
   .max(256)
@@ -124,6 +127,9 @@ export const createSchema = z.strictObject({
   id: identifier,
   environment: environmentSchema,
   ...definitionFields,
+  aliases: definitionFields.aliases.default([]),
+  public: publicSchema.extend({ locale: publicSchema.shape.locale.default('de-CH') }),
+  secretReferences: refs.optional(),
   identityRealm: realm,
 });
 export const updateSchema = z
@@ -137,7 +143,7 @@ export const updateSchema = z
   .refine((input) => Object.keys(input).length > 1, 'No changes supplied');
 export const userSchema = z
   .strictObject({
-    ...revisionSchema.shape,
+    ...grantRevisionSchema.shape,
     issuer: realm,
     subject: z
       .string()
@@ -150,7 +156,7 @@ export const userSchema = z
         z
           .string()
           .max(132)
-          .regex(/^club:[a-z][a-z0-9:._-]{0,127}$/),
+          .regex(/^(?:club:[a-z][a-z0-9:._-]{0,127}|club:\*:\*)$/),
       )
       .max(128),
     status: z.enum(['active', 'disabled', 'revoked']),
@@ -182,11 +188,12 @@ export const credentialSchema = z.strictObject({
   value: z.string().min(1).max(16384),
 });
 export const listSchema = z.strictObject({
+  deletion: z.enum(['only']).optional(),
   page: z.coerce.number().int().min(1).max(100000).default(1),
   pageSize: z.coerce.number().int().min(1).max(100).default(20),
   search: z.string().trim().max(128).optional(),
   environment: environmentSchema.optional(),
-  status: z.enum(statuses).optional(),
+  status: z.enum([...statuses,'in-rotation']).optional(),
 });
 export function parse<T>(schema: z.ZodType<T>, value: unknown): T {
   const result = schema.safeParse(value);
@@ -232,11 +239,12 @@ export function normalizeHost(value: string, environment: string): string {
 }
 export type ListQuery = z.infer<typeof listSchema>;
 export interface Definition {
+  deletionId?: string;
   id: string;
   environment: string;
   hostname: string;
   aliases: string[];
-  status: (typeof statuses)[number];
+  status: (typeof statuses)[number] | 'in-rotation';
   configRevision: number;
   public: { name: string; locale: string };
   secretReferences: { mongoUri: string; key: string };

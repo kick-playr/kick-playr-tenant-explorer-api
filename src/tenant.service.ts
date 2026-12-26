@@ -9,6 +9,7 @@ import {
   credentialSchema,
   emptyMetadata,
   environmentSchema,
+  grantRevisionSchema,
   identifier,
   integrationSchema,
   listSchema,
@@ -25,16 +26,28 @@ import {
 import type { Repository } from './repository.js';
 import { CredentialVault } from './vault.js';
 import { KeyFileRegistry } from './key-files.js';
+import { expandTenantPermissions } from './tenant-permissions.js';
+import { referenceDefaults } from './onboarding/policy.js';
+
+export type IntegrationAdmission = (definition: Definition, integrationId: string, connection: Omit<import('./contracts.js').Integration, 'id' | 'updatedAt'>) => Promise<void>;
 
 export class TenantService {
   constructor(
     private readonly repository: Repository,
     private readonly vault: CredentialVault,
     private readonly keyFileRegistry = new KeyFileRegistry(),
+    private readonly secretsStrategy:
+      'ENV_VARIABLES' | 'LOCAL_KEYVAULT' = 'ENV_VARIABLES',
+    private readonly rotationStatus?: (environment:string,id:string)=>Promise<unknown>,
+    private readonly integrationAdmission?: IntegrationAdmission,
   ) {}
   private key(environment: string, id: string) {
     parse(environmentSchema, environment);
     parse(identifier, id);
+  }
+  async keyRotation(environment:string,id:string) {
+    this.key(environment,id);
+    return {rotation:await this.rotationStatus?.(environment,id) ?? null};
   }
   private definitionView(d: Definition): Definition {
     return {
@@ -43,6 +56,7 @@ export class TenantService {
       hostname: d.hostname,
       aliases: [...d.aliases],
       status: d.status,
+      ...(d.deletionId ? { deletionId: d.deletionId } : {}),
       configRevision: d.configRevision,
       public: { name: d.public.name, locale: d.public.locale },
       secretReferences: {
@@ -109,6 +123,7 @@ export class TenantService {
     const { identityRealm, ...fields } = input;
     const definition: Definition = {
       ...fields,
+      secretReferences: fields.secretReferences ?? referenceDefaults(fields.environment, fields.id),
       configRevision: 1,
       status: 'provisioning',
     };
@@ -152,24 +167,39 @@ export class TenantService {
     expected: number,
     actor: string,
     action: string,
-    edit: (a: Aggregate) => void,
+    edit: (a: Aggregate) => void | Promise<void>,
     resource?: string,
+    expectedAuthorityRevision?: number,
   ) {
     this.key(environment, id);
     return this.repository.transaction(async (tx) => {
       const aggregate = await tx.read(environment, id);
       if (!aggregate) throw new NotFoundException('Tenant not found');
+      if (aggregate.definition.status === 'in-rotation') throw new ConflictException('Tenant key rotation is in progress');
+      if (aggregate.definition.deletionId)
+        throw new ConflictException(
+          'Tenant is marked for deletion; use the deletion workflow',
+        );
       if (aggregate.definition.configRevision !== expected)
         throw new ConflictException('Tenant changed; reload before saving');
+      if (
+        expectedAuthorityRevision !== undefined &&
+        aggregate.authority?.authorityRevision !== expectedAuthorityRevision
+      )
+        throw new ConflictException(
+          'Tenant user access changed; reload before saving',
+        );
       if (
         expected >= Number.MAX_SAFE_INTEGER - 1 ||
         (aggregate.authority?.authorityRevision ?? 0) >=
           Number.MAX_SAFE_INTEGER - 1
       )
         throw new ConflictException('Tenant revision exhausted');
-      edit(aggregate);
+      await edit(aggregate);
       this.hosts(aggregate.definition);
-      aggregate.definition.configRevision++;
+      // Grant generations revoke access without rebinding encrypted club data.
+      if (expectedAuthorityRevision === undefined)
+        aggregate.definition.configRevision++;
       const authority = aggregate.authority;
       if (!authority)
         throw new BadRequestException(
@@ -247,7 +277,11 @@ export class TenantService {
     body: unknown,
     actor: string,
   ) {
-    const { expectedRevision, ...user } = parse(userSchema, body);
+    const { expectedRevision, expectedAuthorityRevision, ...user } = parse(
+      userSchema,
+      body,
+    );
+    user.permissions = expandTenantPermissions(user.permissions);
     if (subject !== user.subject)
       throw new BadRequestException('User subject must match route');
     return this.mutate(
@@ -274,6 +308,7 @@ export class TenantService {
         else a.authority.users.push(grant);
       },
       subject,
+      expectedAuthorityRevision ?? expectedRevision,
     );
   }
   async revokeUser(
@@ -283,7 +318,10 @@ export class TenantService {
     body: unknown,
     actor: string,
   ) {
-    const { expectedRevision } = parse(revisionSchema, body);
+    const { expectedRevision, expectedAuthorityRevision } = parse(
+      grantRevisionSchema,
+      body,
+    );
     return this.mutate(
       environment,
       id,
@@ -300,6 +338,7 @@ export class TenantService {
         user.revision++;
       },
       subject,
+      expectedAuthorityRevision ?? expectedRevision,
     );
   }
   async putCredential(
@@ -310,6 +349,10 @@ export class TenantService {
     actor: string,
   ) {
     parse(identifier, credentialId);
+    if (this.secretsStrategy === 'LOCAL_KEYVAULT')
+      throw new BadRequestException(
+        'Store credentials in the vault through the authorized provisioning workflow',
+      );
     const { expectedRevision, label, value } = parse(credentialSchema, body);
     return this.mutate(
       environment,
@@ -401,9 +444,12 @@ export class TenantService {
       expectedRevision,
       actor,
       'integration.updated',
-      (a) => {
+      async (a) => {
+        if (connection.enabled && this.integrationAdmission)
+          await this.integrationAdmission(a.definition, connectionId, connection);
         if (
           connection.enabled &&
+          !this.integrationAdmission &&
           !a.metadata.credentials.some(
             (c) => c.id === connection.credentialId && c.status === 'active',
           )

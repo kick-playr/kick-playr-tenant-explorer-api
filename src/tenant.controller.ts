@@ -27,10 +27,15 @@ const revisionBody = {
 @Controller('api/platform/tenants')
 export class TenantController {
   constructor(@Inject(TenantService) private readonly service: TenantService) {}
+  @Get(':environment/:id/key-rotation')
+  @ApiOperation({summary:'Read safe latest key rotation progress; never starts a worker'})
+  keyRotation(@Param('environment') environment:string,@Param('id') id:string) {
+    return this.service.keyRotation(environment,id);
+  }
   @Get(':environment/:id/keys')
   @ApiOperation({
     summary:
-      'Inspect configured tenant key files; returns paths, availability and SHA-256 fingerprints, never key values',
+      'Inspect configured tenant key sources and loaded version metadata, never key values',
   })
   keys(@Param('environment') environment: string, @Param('id') id: string) {
     return this.service.keyFiles(environment, id);
@@ -53,9 +58,7 @@ export class TenantController {
         'id',
         'environment',
         'hostname',
-        'aliases',
         'public',
-        'secretReferences',
         'identityRealm',
       ],
       example: {

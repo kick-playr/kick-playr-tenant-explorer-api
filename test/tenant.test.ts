@@ -111,7 +111,10 @@ test('user changes increment grant generations and revoke instead of deleting hi
     'development',
     'winikon',
     'user_member',
-    { expectedRevision: 2 },
+    {
+      expectedRevision: view.configRevision,
+      expectedAuthorityRevision: view.authorityRevision,
+    },
     actor,
   );
   assert.equal(view.users[0]?.status, 'revoked');
@@ -276,7 +279,7 @@ test('cannot change the issuer while retained grants would violate the runtime c
     'development',
     'winikon',
     'user_member',
-    { expectedRevision: 2 },
+    { expectedRevision: 1, expectedAuthorityRevision: 2 },
     actor,
   );
   await assert.rejects(
@@ -284,11 +287,219 @@ test('cannot change the issuer while retained grants would violate the runtime c
       'development',
       'winikon',
       {
-        expectedRevision: 3,
+        expectedRevision: 1,
         identityRealm: 'https://other.clerk.accounts.dev',
       },
       actor,
     ),
     /grant|migration/i,
   );
+});
+
+test('wildcard grants expand to concrete club permissions without platform privileges or foreign-tenant changes', async () => {
+  const { service, repository } = fixture();
+  await service.create(input(), actor);
+  await service.create(input('uster'), actor);
+  const result = await service.putUser(
+    'development',
+    'winikon',
+    'user_admin',
+    {
+      expectedRevision: 1,
+      issuer: input().identityRealm,
+      subject: 'user_admin',
+      contactId: 23,
+      status: 'active',
+      permissions: ['club:*:*', 'club:settings:read'],
+    },
+    actor,
+  );
+  const permissions = result.users[0]!.permissions;
+  assert.ok(permissions.includes('club:settings:write'));
+  assert.ok(permissions.includes('club:actions:oauth:state'));
+  assert.ok(permissions.includes('club:integration-connections:manage'));
+  assert.ok(permissions.length > 10 && permissions.length <= 128);
+  assert.ok(
+    permissions.every((p) => p.startsWith('club:') && !p.includes('*')),
+  );
+  assert.equal(new Set(permissions).size, permissions.length);
+  assert.equal(
+    (await repository.read('development', 'uster'))?.authority?.users.length,
+    0,
+  );
+  await assert.rejects(
+    service.putUser(
+      'development',
+      'winikon',
+      'user_admin',
+      {
+        expectedRevision: 2,
+        issuer: input().identityRealm,
+        subject: 'user_admin',
+        contactId: 23,
+        status: 'active',
+        permissions: ['platform:*'],
+      },
+      actor,
+    ),
+  );
+  await assert.rejects(
+    service.putUser(
+      'development',
+      'winikon',
+      'user_admin',
+      {
+        expectedRevision: 2,
+        issuer: input().identityRealm,
+        subject: 'user_admin',
+        contactId: 23,
+        status: 'active',
+        permissions: ['club:*'],
+      },
+      actor,
+    ),
+  );
+});
+
+test('grant changes retain runtime configuration revision and reject stale administrator edits', async () => {
+  const { service } = fixture();
+  const created = await service.create(input(), actor);
+  const body = {
+    expectedRevision: created.configRevision,
+    expectedAuthorityRevision: created.authorityRevision,
+    issuer: input().identityRealm,
+    subject: 'user_admin',
+    contactId: 23,
+    status: 'active',
+    permissions: ['club:settings:read', 'club:settings:write'],
+  };
+  const granted = await service.putUser(
+    'development',
+    'winikon',
+    'user_admin',
+    body,
+    actor,
+  );
+  assert.equal(granted.configRevision, created.configRevision);
+  assert.equal(granted.authorityRevision, created.authorityRevision + 1);
+  await assert.rejects(
+    service.putUser('development', 'winikon', 'user_admin', body, actor),
+    /changed|reload/i,
+  );
+  const revoked = await service.revokeUser(
+    'development',
+    'winikon',
+    'user_admin',
+    {
+      expectedRevision: granted.configRevision,
+      expectedAuthorityRevision: granted.authorityRevision,
+    },
+    actor,
+  );
+  assert.equal(revoked.configRevision, created.configRevision);
+  assert.equal(revoked.users[0]?.status, 'revoked');
+});
+
+test('unscoped and platform wildcards are rejected', async () => {
+  const { service } = fixture();
+  await service.create(input(), actor);
+  for (const permission of ['*:*:*', 'platform:*:*'])
+    await assert.rejects(
+      service.putUser(
+        'development',
+        'winikon',
+        'user_admin',
+        {
+          expectedRevision: 1,
+          issuer: input().identityRealm,
+          subject: 'user_admin',
+          contactId: 23,
+          status: 'active',
+          permissions: [permission],
+        },
+        actor,
+      ),
+    );
+});
+
+test('generic edits cannot reactivate deletion tombstones', async () => {
+  const f = fixture();
+  await f.service.create(input(), actor);
+  f.repository.rows.get('development/winikon')!.definition.deletionId =
+    'deletion-operation';
+  await assert.rejects(
+    f.service.update(
+      'development',
+      'winikon',
+      { expectedRevision: 1, status: 'active' },
+      actor,
+    ),
+    /deletion/i,
+  );
+  assert.equal(
+    (await f.repository.read('development', 'winikon'))!.definition.status,
+    'provisioning',
+  );
+});
+
+test('rotation lifecycle is readable metadata and cannot be set or overridden by public patches', async () => {
+  const {service,repository}=fixture();
+  await service.create(input(),actor);
+  await assert.rejects(service.update('development','winikon',{expectedRevision:1,status:'in-rotation'},actor));
+  await repository.transaction(async tx=>{const aggregate=(await tx.read('development','winikon'))!;aggregate.definition.status='in-rotation';await tx.save(aggregate,1);});
+  assert.equal((await service.get('development','winikon')).status,'in-rotation');
+  assert.equal((await service.list({page:1,pageSize:20,status:'in-rotation'})).items[0]?.status,'in-rotation');
+  await assert.rejects(service.update('development','winikon',{expectedRevision:1,status:'active'},actor),/rotation/i);
+});
+
+ test('v2 integration enabling admits native authority without control credential copies', async () => {
+  const { repository, vault } = fixture();
+  let admitted = false;
+  const service = new TenantService(repository, vault, undefined, 'LOCAL_KEYVAULT', undefined,
+    async (definition, integrationId, connection) => {
+      assert.equal(definition.id, 'winikon');
+      assert.equal(integrationId, 'bexio');
+      assert.equal(connection.credentialId, 'bexio');
+      admitted = true;
+    });
+  await service.create(input(), actor);
+  const result = await service.putIntegration('development', 'winikon', 'bexio', {
+    expectedRevision: 1, provider: 'bexio', label: 'Accounting', accountReference: 'account',
+    capabilities: [], credentialId: 'bexio', enabled: true,
+  }, actor);
+  assert.equal(admitted, true);
+  assert.equal(result.integrations[0]?.enabled, true);
+  assert.deepEqual((await repository.read('development', 'winikon'))?.metadata.credentials, []);
+});
+
+test('native authority rejection cannot fall back to a legacy control credential', async () => {
+  const { repository, vault, service: legacy } = fixture();
+  await legacy.create(input(), actor);
+  await legacy.putCredential('development', 'winikon', 'bexio', { expectedRevision: 1, label: 'Old', value: 'legacy-token' }, actor);
+  const service = new TenantService(repository, vault, undefined, 'LOCAL_KEYVAULT', undefined,
+    async () => { throw new Error('native authority unavailable'); });
+  await assert.rejects(service.putIntegration('development', 'winikon', 'bexio', {
+    expectedRevision: 2, provider: 'bexio', label: 'Accounting', accountReference: 'account',
+    capabilities: [], credentialId: 'bexio', enabled: true,
+  }, actor), /native authority unavailable/);
+  const saved = await repository.read('development', 'winikon');
+  assert.equal(saved?.definition.configRevision, 2);
+  assert.deepEqual(saved?.metadata.integrations, []);
+});
+
+test('minimal tenant creation generates routing defaults without business configuration', async () => {
+  for (const [environment, prefix] of [['development', 'workflow-local'], ['preview', 'preview'], ['production', 'prod'], ['test', 'test']]) {
+    const { service, repository } = fixture();
+    const result = await service.create({
+      id: 'new-club', environment, hostname: 'new-club.kick-playr.ch',
+      public: { name: 'New club' }, identityRealm: 'https://club.clerk.accounts.dev',
+    }, actor);
+    assert.deepEqual(result.aliases, []);
+    assert.equal(result.public.locale, 'de-CH');
+    assert.deepEqual(result.secretReferences, { mongoUri: `${prefix}:new-club:mongo`, key: `${prefix}:new-club:key` });
+    assert.deepEqual(result.configuration, {});
+    assert.deepEqual(result.integrations, []);
+    assert.deepEqual(result.users, []);
+    assert.equal((await repository.read(environment!, 'new-club'))?.authority?.status, 'disabled');
+  }
 });
