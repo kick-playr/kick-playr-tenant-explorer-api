@@ -476,7 +476,7 @@ test('cold child metadata failures stay scoped, selected retry recovers, and adm
     assert.throws(() => directory.resolve({host:'bad.explorer.example'}));
     assert.throws(() => directory.resolve({host:'unassigned.explorer.example'}));
     const claims = {iss:realm('bad').issuer,sub:'user_bad',sid:'session',azp:'https://bad.explorer.example',iat:Math.floor(Date.now()/1000),exp:Math.floor(Date.now()/1000)+60};
-    const unsigned = [ {alg:'RS256',typ:'JWT',kid:'fixture'}, claims ].map(v => Buffer.from(JSON.stringify(v)).toString('base64url')).join('.');
+    const unsigned = [ {alg:'RS256',typ:'JWT',cat:'cl_B7d4PD111AAA',kid:'fixture'}, claims ].map(v => Buffer.from(JSON.stringify(v)).toString('base64url')).join('.');
     const bearer = 'Bearer '+ unsigned + '.' + sign('RSA-SHA256',Buffer.from(unsigned),realmKeys.privateKey).toString('base64url');
     const auth = {issuer:'https://example.clerk.accounts.dev',authorizedParties:['http://localhost:3002'],adminSubjects:['test'],loadClubRealms:()=>manager.configuration()!.clubRealms};
     await assert.rejects(verifyExplorerSession(auth,bearer));

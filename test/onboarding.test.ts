@@ -369,3 +369,19 @@ test('MongoDB configuration changes during infrastructure checks invalidate thei
  await assert.rejects(service.verifyProvisioning(s,{issuer:'https://platform.example',subject:'operator'}));
  assert.equal(f.state.onboarding?.provisioning,undefined);
 });
+
+test('automatic claims completion needs observed setup and runtime audiences, not an owner checkbox or completion flag', async () => {
+  const f = fixture();
+  f.state.onboarding = { policyVersion: 'manager-setup-v1', ownerCompletedAt: new Date().toISOString(), progress: {}, operatorSteps: ['claims'] };
+  assert.equal((await f.service.provisioning(s)).claimsVerified, false);
+  const identity = f.identity.verify.bind(f.identity);
+  f.identity.verify = async () => ({ ...(await identity()), audiences: [binding.audience] });
+  await f.service.status(s, 'token');
+  assert.equal((await f.service.provisioning(s)).claimsVerified, false);
+  f.identity.verify = async () => ({ ...(await identity()), audiences: [binding.audience, 'kick-playr:development:club'] });
+  const status = await f.service.status(s, 'token');
+  assert.equal(status.onboardingRevision, f.state.revision);
+  assert.equal((await f.service.provisioning(s)).claimsVerified, true);
+  f.tenant.definition.configRevision++;
+  assert.equal((await f.service.provisioning(s)).claimsVerified, false);
+});

@@ -127,6 +127,9 @@ export const createSchema = z.strictObject({
   id: identifier,
   environment: environmentSchema,
   ...definitionFields,
+  aliases: definitionFields.aliases.default([]),
+  public: publicSchema.extend({ locale: publicSchema.shape.locale.default('de-CH') }),
+  secretReferences: refs.optional(),
   identityRealm: realm,
 });
 export const updateSchema = z

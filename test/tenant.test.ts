@@ -486,3 +486,20 @@ test('native authority rejection cannot fall back to a legacy control credential
   assert.equal(saved?.definition.configRevision, 2);
   assert.deepEqual(saved?.metadata.integrations, []);
 });
+
+test('minimal tenant creation generates routing defaults without business configuration', async () => {
+  for (const [environment, prefix] of [['development', 'workflow-local'], ['preview', 'preview'], ['production', 'prod'], ['test', 'test']]) {
+    const { service, repository } = fixture();
+    const result = await service.create({
+      id: 'new-club', environment, hostname: 'new-club.kick-playr.ch',
+      public: { name: 'New club' }, identityRealm: 'https://club.clerk.accounts.dev',
+    }, actor);
+    assert.deepEqual(result.aliases, []);
+    assert.equal(result.public.locale, 'de-CH');
+    assert.deepEqual(result.secretReferences, { mongoUri: `${prefix}:new-club:mongo`, key: `${prefix}:new-club:key` });
+    assert.deepEqual(result.configuration, {});
+    assert.deepEqual(result.integrations, []);
+    assert.deepEqual(result.users, []);
+    assert.equal((await repository.read(environment!, 'new-club'))?.authority?.status, 'disabled');
+  }
+});

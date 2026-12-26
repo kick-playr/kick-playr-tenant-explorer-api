@@ -11,6 +11,13 @@ export interface OnboardingState {
   ownerCompletedAt?: string;
   progress: Record<string, SetupProgress>;
   operatorSteps?: string[];
+  claimsVerification?: {
+    configRevision: number;
+    issuer: string;
+    subject: string;
+    setupAudience: string;
+    runtimeAudience: string;
+  };
   provisioning?: {
     configRevision: number;
     verifiedAt: string;

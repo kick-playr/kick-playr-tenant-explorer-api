@@ -27,6 +27,7 @@ import type { Repository } from './repository.js';
 import { CredentialVault } from './vault.js';
 import { KeyFileRegistry } from './key-files.js';
 import { expandTenantPermissions } from './tenant-permissions.js';
+import { referenceDefaults } from './onboarding/policy.js';
 
 export type IntegrationAdmission = (definition: Definition, integrationId: string, connection: Omit<import('./contracts.js').Integration, 'id' | 'updatedAt'>) => Promise<void>;
 
@@ -122,6 +123,7 @@ export class TenantService {
     const { identityRealm, ...fields } = input;
     const definition: Definition = {
       ...fields,
+      secretReferences: fields.secretReferences ?? referenceDefaults(fields.environment, fields.id),
       configRevision: 1,
       status: 'provisioning',
     };

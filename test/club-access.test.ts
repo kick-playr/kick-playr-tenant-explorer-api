@@ -19,7 +19,7 @@ function token(
 ) {
   const now = Math.floor(Date.now() / 1000);
   const data = [
-    { alg: 'RS256', typ: 'JWT', kid: 'test' },
+    { alg: 'RS256', typ: 'JWT', cat: 'cl_B7d4PD111AAA', kid: 'test' },
     {
       iss,
       sub: subject,

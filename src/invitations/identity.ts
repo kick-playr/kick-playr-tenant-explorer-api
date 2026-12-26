@@ -102,6 +102,8 @@ export class ClerkInvitationIdentity implements IdentityPort {
         subject: user.id,
         sessionId: session.id,
         expiresAt: Math.floor(claims.exp * 1000),
+        audiences: (Array.isArray(claims.aud) ? claims.aud : [claims.aud])
+          .filter((value): value is string => typeof value === 'string'),
         emails: user.emailAddresses
           .filter((e) => e.verification?.status === 'verified')
           .map((e) => e.emailAddress),

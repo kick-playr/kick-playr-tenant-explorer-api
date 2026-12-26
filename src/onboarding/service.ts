@@ -148,15 +148,45 @@ export class OnboardingService {
   }
   async status(s: Scope, bearer: string) {
     const a = await this.actor(s, bearer);
-    return this.repository.transact(s, async (tx) =>
-      this.view(tx, this.principal(tx, a)),
-    );
+    return this.repository.transact(s, async (tx) => {
+      const principal = this.principal(tx, a);
+      const binding = this.bindings.find(b => b.environment === s.environment && b.tenantId === s.tenantId)!;
+      const runtimeAudience = `kick-playr:development:${s.tenantId}`;
+      const confirmed = principal.role === 'owner' && s.environment === 'development' &&
+        a.audiences?.includes(binding.audience) && a.audiences.includes(runtimeAudience);
+      let changed = false;
+      if (confirmed) {
+        const proof = { configRevision: tx.tenant.definition.configRevision, issuer: a.issuer,
+          subject: a.subject, setupAudience: binding.audience, runtimeAudience };
+        const state = this.state(tx);
+        if (JSON.stringify(state.claimsVerification) !== JSON.stringify(proof)) {
+          state.claimsVerification = proof;
+          tx.state.lastEvent = { action: 'onboarding.claims-verified', actor: a.subject, resource: principal.id };
+          changed = true;
+        }
+      }
+      return this.view(tx, principal, changed);
+    });
   }
+
   async provisioning(s: Scope) {
     return this.repository.transact(s, async (tx) => {
       const binding = this.bindings.find(
         (b) => b.tenantId === s.tenantId && b.environment === s.environment,
       );
+      const receipt = tx.state.onboarding?.provisioning;
+      const verifiedAt = Date.parse(receipt?.verifiedAt ?? '');
+      const verificationFresh = receipt?.configRevision === tx.tenant.definition.configRevision &&
+        Number.isFinite(verifiedAt) && verifiedAt >= Date.now() - 1800000 && verifiedAt <= Date.now() + 5000;
+      const owner = tx.state.owner;
+      const claims = tx.state.onboarding?.claimsVerification;
+      const claimsVerified = Boolean(binding && claims && owner &&
+        claims.configRevision === tx.tenant.definition.configRevision &&
+        claims.setupAudience === binding.audience && claims.runtimeAudience === `kick-playr:development:${s.tenantId}` &&
+        binding.issuer === tx.tenant.authority?.identityRealm &&
+        claims.issuer === owner.issuer && claims.issuer === binding.issuer && claims.subject === owner.subject &&
+        tx.state.principals.some(p => p.role === 'owner' && p.state !== 'revoked' &&
+          p.issuer === claims.issuer && p.subject === claims.subject));
       return {
         ...provisioningGuide(s.environment, s.tenantId),
         configuredReferences: (
@@ -164,13 +194,15 @@ export class OnboardingService {
         ).secretReferences,
         onboardingRevision: tx.state.revision,
         operatorSteps: tx.state.onboarding?.operatorSteps ?? [],
+        verificationFresh,
+        claimsVerified,
         verification:
           tx.state.onboarding?.provisioning?.configRevision ===
           tx.tenant.definition.configRevision
             ? tx.state.onboarding.provisioning
             : null,
         emailConfigured: this.delivery?.ready === true,
-        clerk: binding
+        clerk: binding && binding.issuer === tx.tenant.authority?.identityRealm
           ? {
               issuer: binding.issuer,
               origin: binding.origin,

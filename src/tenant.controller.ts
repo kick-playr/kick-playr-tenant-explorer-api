@@ -58,9 +58,7 @@ export class TenantController {
         'id',
         'environment',
         'hostname',
-        'aliases',
         'public',
-        'secretReferences',
         'identityRealm',
       ],
       example: {

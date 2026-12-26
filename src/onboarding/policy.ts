@@ -68,11 +68,11 @@ export function provisioningGuide(environment: string, tenantId: string) {
         actions: [
           'Datenbank, Datenbankbenutzer und Netzwerkzugriff im konfigurierten MongoDB-Cluster einrichten. Die vorhandene Kontrolldatenbank weiterverwenden.',
           'Die vollständige URL oben unter MongoDB-Verbindung eingeben und verschlüsselt speichern.',
-          'Die vollständige Runtime-Registrierung, verschlüsselten Grundeinstellungen, Kataloge und echte Vereinsrichtlinie bereitstellen. Ein URL-Entwurf oder eine leere Datenbank reicht nicht aus.',
+          'Die technische Runtime-Registrierung mit Datenbank- und Schlüsselzuordnung bereitstellen. Eine leere Vereinsdatenbank ist ausreichend; der eingeladene Vereinsadmin erfasst die Vereinskonfiguration selbst.',
         ],
         title: 'MongoDB bereitstellen',
         instructions:
-          'Vereinsdatenbank, eingeschränkten Datenbankbenutzer und Netzwerkzugriff manuell einrichten. Die vollständige MongoDB-URL im Onboarding-Feld MongoDB-URL eingeben und verschlüsselt speichern. Ohne vollständige Runtime-Registrierung bleibt sie ein Vorbereitungsentwurf. Mit der bestehenden Runtime-Provisionierung die verschlüsselten Grundeinstellungen, Kataloge und echte vereinseigene Betriebsrichtlinie installieren; eine leere Datenbank reicht nicht aus. Keine Beispieldaten oder erfundenen Bexio-IDs verwenden. Bestehende Kontrolldatenbank wiederverwenden; Transaktionen benötigen Atlas oder ein Replica Set.',
+          'Vereinsdatenbank, eingeschränkten Datenbankbenutzer und Netzwerkzugriff manuell einrichten. Die vollständige MongoDB-URL im Setup-Feld MongoDB-URL eingeben und verschlüsselt speichern. Die technische Runtime-Registrierung mit Datenbank- und Schlüsselzuordnung muss vollständig sein; ein URL-Entwurf allein reicht nicht aus. Vereinsdaten erfasst der eingeladene Vereinsadmin später. Keine Beispieldaten oder erfundenen Bexio-IDs installieren. Bestehende Kontrolldatenbank wiederverwenden; Transaktionen benötigen Atlas oder ein Replica Set.',
       },
       {
         id: 'keys',
@@ -103,13 +103,13 @@ export function provisioningGuide(environment: string, tenantId: string) {
       {
         id: 'email',
         description:
-          'Die technischen Voraussetzungen bestätigen und den ersten Manager einladen.',
+          'Den vorhandenen Plattform-Absender für die erste Einladung verwenden. Vereins-E-Mail richtet der Vereinsadmin später selbst ein.',
         actions: [
           'Plattform-SMTP und Absender für den Einladungsversand konfigurieren.',
           'Unten Verbindungen prüfen wählen und gemeldete fehlende Voraussetzungen beheben. Die Prüfung allein sendet keine Einladung.',
-          'Erst nach erfolgreicher Prüfung den ersten Manager als Owner einladen. Er muss das Onboarding abschliessen, bevor weitere Manager folgen.',
+          'Erst nach erfolgreicher Prüfung den ersten Vereinsadmin als Owner einladen. Er konfiguriert den Verein, verbindet Bexio und wählt seinen Kontakt. Weitere Manager folgen nach seinem Onboarding.',
         ],
-        title: 'Verbindungen prüfen und einladen',
+        title: 'Plattform-E-Mail bereitstellen',
         instructions:
           'Clerk, Claims, Datenbank, Schlüssel, Routing und Plattform-Mailversand serverseitig prüfen. Fehlende Voraussetzungen zuerst beheben; erst danach den ersten Manager über die bestehende Einladung einladen.',
       },

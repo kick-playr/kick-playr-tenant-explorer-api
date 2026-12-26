@@ -21,6 +21,7 @@ export interface Identity {
   sessionId: string;
   emails: string[];
   expiresAt?: number;
+  audiences?: string[];
 }
 export type Manager =
   | { kind: 'platform'; issuer: string; subject: string }

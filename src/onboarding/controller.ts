@@ -1,3 +1,4 @@
+import { setupChecklist } from './checklist.js';
 import { RuntimeMongoService } from '../runtime-mongo.js';
 import {
   Body,
@@ -122,14 +123,19 @@ export class ProvisioningController {
     const s = scope(e, t),
       guide = await this.service.provisioning(s),
       keys = await this.tenants.keyFiles(e, t);
+    const [mongo, keySetup] = await Promise.all([
+      this.mongo.status(s),
+      this.mongo.keyStatus(s),
+    ]);
     const variables = keys.files.length
       ? keys.files.map((f) => f.variable).filter(Boolean)
       : Object.values(guide.proposedVariables);
     return {
       ...guide,
       keys,
-      mongo: await this.mongo.status(s),
-      keySetup: await this.mongo.keyStatus(s),
+      mongo,
+      keySetup,
+      steps: setupChecklist(guide, mongo, keySetup, keys),
       environmentSnippet: [
         ...variables.map((v) => v + '=<32-Byte-Schlüssel in Base64>'),
       ].join('\n'),

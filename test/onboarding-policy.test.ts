@@ -69,3 +69,10 @@ test('generated tenant environment snippet contains only tenant key variables', 
     /WORKFLOW_REAL_DEMO_WRAPPING_KEY_V1=/,
   );
 });
+
+test('bootstrap checklist leaves club business configuration to the invited administrator', () => {
+  const guide = provisioningGuide('development', 'new-club');
+  const database = guide.steps.find((step) => step.id === 'mongodb')!;
+  assert.doesNotMatch(JSON.stringify(database), /Grundeinstellungen|Kataloge|Betriebsrichtlinie|leere Datenbank reicht nicht/);
+  assert.match(JSON.stringify(guide), /Vereinsadmin/);
+});
