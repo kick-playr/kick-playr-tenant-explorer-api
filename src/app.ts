@@ -201,6 +201,9 @@ export async function createApp(
             source: null,
             requiresReload: false,
           }),
+          reveal: async () => {
+            throw new HttpException('MongoDB configuration storage unavailable', 503);
+          },
           save: async () => {
             throw new HttpException(
               'MongoDB configuration storage unavailable',

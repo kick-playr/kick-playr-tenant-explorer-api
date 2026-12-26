@@ -260,6 +260,23 @@ export class RuntimeMongoService {
       onboardingRevision: tenant.invitations?.revision ?? 0,
     };
   }
+  async reveal(s: Scope, body: unknown): Promise<{ value: string }> {
+    this.scope(s);
+    this.active();
+    const { expectedRevision } = parse(z.strictObject({ expectedRevision: z.string().regex(/^[a-f0-9]{64}$/) }), body);
+    if (s.environment !== 'development') throw unavailable();
+    const opts = { maxTimeMS: 3000, readPreference: 'primary' as const };
+    const root = await this.root(opts);
+    const tenant = await this.tenant(s, opts);
+    if (tenant.definition.deletionId || !['active', 'provisioning'].includes(tenant.definition.status) ||
+        tenant.definition.secretReferences?.mongoUri !== `workflow-local:${s.tenantId}:mongo`)
+      throw new ForbiddenException('Tenant MongoDB configuration is unavailable');
+    if (this.revision(root.row) !== expectedRevision) throw conflict();
+    const value = root.tenants.find((item) => item.id === s.tenantId)?.mongoUri ??
+      root.pending.find((item) => item.tenantId === s.tenantId)?.mongoUri;
+    if (typeof value !== 'string' || !value) throw new NotFoundException('Saved MongoDB URL not found');
+    return { value };
+  }
   private async persist(
     s: Scope,
     root: Awaited<ReturnType<RuntimeMongoService['root']>>,

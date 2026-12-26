@@ -2,6 +2,8 @@ import {
   BadRequestException,
   ConflictException,
   NotFoundException,
+  ForbiddenException,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import {
@@ -340,6 +342,25 @@ export class TenantService {
       subject,
       expectedAuthorityRevision ?? expectedRevision,
     );
+  }
+  async revealCredential(environment: string, id: string, credentialId: string, body: unknown) {
+    this.key(environment, id);
+    parse(identifier, credentialId);
+    const { expectedRevision } = parse(revisionSchema, body);
+    const aggregate = await this.repository.read(environment, id);
+    if (!aggregate) throw new NotFoundException('Tenant not found');
+    if (aggregate.definition.deletionId || !['active', 'provisioning'].includes(aggregate.definition.status))
+      throw new ForbiddenException('Tenant credentials are unavailable');
+    if (aggregate.definition.configRevision !== expectedRevision)
+      throw new ConflictException('Configuration changed. Reload before revealing the credential.');
+    const credential = aggregate.metadata.credentials.find((item) => item.id === credentialId);
+    if (!credential || credential.status !== 'active' || !credential.envelope)
+      throw new NotFoundException('Active credential not found');
+    try {
+      return { value: this.vault.open(`${environment}/${id}/${credentialId}`, credential.envelope) };
+    } catch {
+      throw new ServiceUnavailableException('Credential could not be read');
+    }
   }
   async putCredential(
     environment: string,

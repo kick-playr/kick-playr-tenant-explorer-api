@@ -695,3 +695,23 @@ test('vault key registration preserves the selected current application wrapping
     f.service.onModuleDestroy();
   }
 });
+
+
+test('MongoDB readback reveals only the selected saved draft or runtime URL at its current revision', async () => {
+  const pending = fixture();
+  const before = await pending.service.status(pending.scope);
+  await assert.rejects(pending.service.reveal(pending.scope, { expectedRevision: before.revision }), /not found/i);
+  const saved = await pending.service.save(pending.scope, { uri: uri('demo'), expectedRevision: before.revision }, pending.actor);
+  assert.deepEqual(await pending.service.reveal(pending.scope, { expectedRevision: saved.revision }), { value: uri('demo') });
+  await assert.rejects(pending.service.reveal(pending.scope, { expectedRevision: before.revision }), /changed/i);
+  assert.ok(!JSON.stringify(await pending.service.status(pending.scope)).includes('PRIVATE_PASSWORD'));
+  pending.rows.tenantDefinitions[0].deletionId = 'deleted';
+  await assert.rejects(pending.service.reveal(pending.scope, { expectedRevision: saved.revision }), /unavailable/i);
+  const runtime = fixture(true);
+  const status = await runtime.service.status(runtime.scope);
+  assert.deepEqual(await runtime.service.reveal(runtime.scope, { expectedRevision: status.revision }), { value: uri('old-demo') });
+  runtime.rows.tenantDefinitions[0].secretReferences.mongoUri = 'workflow-local:other:mongo';
+  await assert.rejects(runtime.service.reveal(runtime.scope, { expectedRevision: status.revision }), /unavailable/i);
+  await assert.rejects(runtime.service.reveal({ ...runtime.scope, environment: 'production' }, { expectedRevision: status.revision }), /unavailable/i);
+  await assert.rejects(runtime.service.reveal({ ...runtime.scope, tenantId: 'other' }, { expectedRevision: status.revision }), /not found/i);
+});

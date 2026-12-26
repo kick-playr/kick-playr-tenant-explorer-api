@@ -4,6 +4,7 @@ import {
   Body,
   Controller,
   Get,
+  Header,
   Inject,
   Param,
   Post,
@@ -154,6 +155,17 @@ export class ProvisioningController {
       subject: req.platformSubject,
       expiresAt: req.platformExpiresAt,
     });
+  }
+  @Post('mongo-url/reveal')
+  @UseGuards(PlatformGuard)
+  @Header('Cache-Control', 'private, no-store, max-age=0')
+  @Header('Pragma', 'no-cache')
+  revealMongo(
+    @Param('environment') e: string,
+    @Param('tenantId') t: string,
+    @Body() body: unknown,
+  ) {
+    return this.mongo.reveal(scope(e, t), body);
   }
   @Post('mongo-url')
   @UseGuards(InvitationPlatformGuard)

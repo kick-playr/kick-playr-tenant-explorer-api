@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { generateKeyPairSync, sign } from 'node:crypto';
 import request from 'supertest';
+import type { RuntimeMongoService } from '../src/runtime-mongo.js';
 import { createApp } from '../src/app.js';
 import { MemoryRepository } from './memory-repository.js';
 import { CredentialVault } from '../src/vault.js';
@@ -30,10 +31,11 @@ function token(overrides: Record<string, unknown> = {}) {
   const data = `${header}.${payload}`;
   return `${data}.${sign('RSA-SHA256', Buffer.from(data), keys.privateKey).toString('base64url')}`;
 }
-async function fixture() {
+async function fixture(runtimeMongo?: RuntimeMongoService) {
   const repository = new MemoryRepository();
   const app = await createApp({
     repository,
+    runtimeMongo,
     vault: new CredentialVault(Buffer.alloc(32, 1)),
     auth: {
       issuer,
@@ -220,4 +222,45 @@ test('rotation progress is admin-only safe metadata and returns the latest statu
     status=null;
     assert.deepEqual((await http.get(url).set('Authorization',`Bearer ${token()}`).expect(200)).body,{rotation:null});
   }finally{await app.close();}
+});
+
+
+test('saved secret endpoints admit only Explorer administrators and disable response caching', async () => {
+  let mongoCalls = 0;
+  const { app, http } = await fixture({ reveal: async (scope: unknown, body: unknown) => {
+    mongoCalls++;
+    assert.deepEqual(scope, { environment: 'development', tenantId: 'winikon' });
+    assert.deepEqual(body, { expectedRevision: 'a'.repeat(64) });
+    return { value: 'SAVED_MONGO_CANARY' };
+  } } as unknown as RuntimeMongoService);
+  const base = '/api/platform/tenants/development/winikon';
+  const admin = `Bearer ${token()}`;
+  try {
+    await http.post('/api/platform/tenants').set('Authorization', admin).send({
+      id: 'winikon', environment: 'development', hostname: 'winikon.localhost:4311',
+      public: { name: 'Winikon', locale: 'de-CH' }, identityRealm: issuer,
+    }).expect(201);
+    await http.put(base + '/credentials/mail').set('Authorization', admin)
+      .send({ expectedRevision: 1, label: 'Mail', value: 'SAVED_CREDENTIAL_CANARY' }).expect(200);
+    for (const [path, body] of [
+      [base + '/credentials/mail/reveal', { expectedRevision: 2 }],
+      [base + '/onboarding/mongo-url/reveal', { expectedRevision: 'a'.repeat(64) }],
+    ] as const) {
+      await http.post(path).send(body).expect(401);
+      await http.post(path).set('Authorization', `Bearer ${token({ sub: 'user_club_admin' })}`).send(body).expect(403);
+      await http.post(path).set('Authorization', `Bearer ${token({ iss: 'https://club.clerk.accounts.dev' })}`).send(body).expect(401);
+      await http.post(path).set('Authorization', `Bearer ${token({ exp: 1 })}`).send(body).expect(401);
+      const result = await http.post(path).set('Authorization', admin).send(body).expect(201);
+      assert.match(result.headers['cache-control'] ?? '', /no-store/);
+      assert.equal(result.headers.pragma, 'no-cache');
+      assert.ok(result.body.value.startsWith('SAVED_'));
+    }
+    assert.equal(mongoCalls, 1);
+    const metadata = await http.get(base).set('Authorization', admin).expect(200);
+    assert.ok(!JSON.stringify(metadata.body).includes('SAVED_CREDENTIAL_CANARY'));
+    await http.post(base + '/credentials/mail/reveal').set('Authorization', admin).send({ expectedRevision: 1 }).expect(409);
+    await http.delete(base + '/credentials/mail').set('Authorization', admin).send({ expectedRevision: 2 }).expect(200);
+    await http.post(base + '/credentials/mail/reveal').set('Authorization', admin).send({ expectedRevision: 3 }).expect(404);
+    await http.post(base.replace('/platform/', '/club/') + '/credentials/mail/reveal').set('Authorization', admin).send({ expectedRevision: 3 }).expect(404);
+  } finally { await app.close(); }
 });

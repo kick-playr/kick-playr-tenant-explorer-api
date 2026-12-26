@@ -1,7 +1,7 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import type { Envelope } from './contracts.js';
 
-/** Explorer control-plane custody. No HTTP secret retrieval is exposed. */
+/** Explorer control-plane custody. Plaintext is returned only by explicit administrator reveal endpoints. */
 export class CredentialVault {
   private readonly key: Buffer;
   private destroyed = false;

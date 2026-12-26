@@ -1,8 +1,8 @@
 # MongoDB URL in tenant provisioning
 
-Open a tenant in the explorer and select **Onboarding → MongoDB-Verbindung**. Enter the full MongoDB connection URL, including the tenant database path, into the masked **MongoDB-URL** field and select **MongoDB-URL verschlüsselt speichern**.
+Open a tenant in the explorer and select **Setup → MongoDB bereitstellen → Edit**. Enter the full MongoDB connection URL, including the tenant database path, into the masked **MongoDB-URL** field and select **MongoDB-URL verschlüsselt speichern**.
 
-The field is write-only: stored usernames/passwords are never returned to the browser. Input is cleared after submission, including failures. Status distinguishes an existing runtime binding from a saved preparation draft. Saving validates format and ownership but does not connect to the entered URL or certify database readiness.
+The replacement field stays separate from the stored value. Explorer administrators can explicitly use **Show saved value** to read the selected saved URL, then **Hide saved value** to remove it from the editor. Club administrators cannot use this readback. Input is cleared after submission, including failures. Status distinguishes an existing runtime binding from a saved preparation draft. Saving validates format and ownership but does not connect to the entered URL or certify database readiness.
 
 ## Storage and prerequisites
 
@@ -29,3 +29,10 @@ Deterministic coverage includes envelope compatibility/tampering, ciphertext pre
 ## Checklist presentation
 
 Manual preparation now uses separate rows with a bold topic, short description, concrete action list and a right-aligned native checkbox. Completed rows receive a subtle theme-aware highlight. Mobile retains the right-hand control; long actions wrap. Existing saved step IDs, keyboard-accessible completion labels and the distinction between manual completion and server verification are preserved. Older guides without structured actions keep their instruction text as a fallback.
+
+
+## Explicit administrator readback
+
+`POST /api/platform/tenants/:environment/:tenantId/onboarding/mongo-url/reveal` accepts `{ expectedRevision }` for the current encrypted configuration and returns only `{ value }`. The server enforces the platform Clerk issuer, authorized origin, session validity and administrator subject allowlist. Club administrators, including identities with colliding subjects in another realm, cannot reveal secrets through this route.
+
+The development adapter resolves only this tenant’s registered URL or preparation draft. Missing values, mismatched references, deleted/unavailable tenants and stale revisions are rejected. Reads remain possible for active tenants; this does not relax the existing replacement restrictions. Responses disable caching. The UI fetches only when Show is pressed, discards the value on Hide/close, aborts pending reads, and ignores late results. Normal setup GET remains metadata-only. No raw URI is added to query parameters or storage.

@@ -3,6 +3,7 @@ import {
   Controller,
   Delete,
   Get,
+  Header,
   Inject,
   Param,
   Patch,
@@ -212,6 +213,19 @@ export class TenantController {
       body,
       req.platformSubject,
     );
+  }
+  @Post(':environment/:id/credentials/:credentialId/reveal')
+  @Header('Cache-Control', 'private, no-store, max-age=0')
+  @Header('Pragma', 'no-cache')
+  @ApiOperation({ summary: 'Reveal a saved credential to an Explorer administrator only' })
+  @ApiBody({ schema: revisionBody })
+  revealCredential(
+    @Param('environment') environment: string,
+    @Param('id') id: string,
+    @Param('credentialId') credentialId: string,
+    @Body() body: unknown,
+  ) {
+    return this.service.revealCredential(environment, id, credentialId, body);
   }
   @Put(':environment/:id/credentials/:credentialId')
   @ApiOperation({
